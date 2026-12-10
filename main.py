@@ -1,7 +1,9 @@
 import os
 import sqlite3
 import logging
+import threading
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
@@ -12,14 +14,15 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
-log = logging.getLogger(__name__)
+log = logging.getLogger("elite_numbers")
 
-BOT_TOKEN = os.getenv("BOT_TOKEN")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
-SUPPORT_USERNAME = os.getenv("SUPPORT_USERNAME", "").lstrip("@")
+SUPPORT_USERNAME = os.getenv("SUPPORT_USERNAME", "").strip().lstrip("@")
 DB_PATH = os.getenv("DB_PATH", "orders.db")
+PORT = int(os.getenv("PORT", "10000"))
 
-# Replace these sample entries with lawful digital services you provide.
+# أمثلة لخدمات رقمية مشروعة. غيّر الاسم والوصف والسعر حسب خدماتك.
 PRODUCTS = [
     ("تصميم صورة", "تصميم صورة أو شعار حسب طلبك", 8.00),
     ("كتابة وصف", "كتابة وصف أو منشور قصير", 3.00),
@@ -28,7 +31,7 @@ PRODUCTS = [
 
 
 def connect_db():
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(DB_PATH, timeout=20)
     con.row_factory = sqlite3.Row
     return con
 
@@ -46,6 +49,29 @@ def init_db():
                 created_at TEXT NOT NULL
             )
         """)
+
+
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path in ("/", "/health"):
+            body = b"Elite Numbers bot is running"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_error(404)
+
+    def log_message(self, format, *args):
+        log.info("Health check: " + format, *args)
+
+
+def start_health_server():
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), HealthHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    log.info("Health server listening on port %s", PORT)
 
 
 def home_keyboard():
@@ -71,8 +97,7 @@ async def show_products(query):
     for index, (name, description, price) in enumerate(PRODUCTS):
         buttons.append([
             InlineKeyboardButton(
-                f"{name} — ${price:.2f}",
-                callback_data=f"buy:{index}"
+                f"{name} — ${price:.2f}", callback_data=f"buy:{index}"
             )
         ])
         descriptions.append(f"• {name}: {description}")
@@ -90,9 +115,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = query.from_user
 
     if data == "home":
-        await query.edit_message_text(
-            "القائمة الرئيسية:", reply_markup=home_keyboard()
-        )
+        await query.edit_message_text("القائمة الرئيسية:", reply_markup=home_keyboard())
 
     elif data == "products":
         await show_products(query)
@@ -128,12 +151,8 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         if ADMIN_ID:
             keyboard = InlineKeyboardMarkup([[
-                InlineKeyboardButton(
-                    "✅ موافقة", callback_data=f"approve:{order_id}"
-                ),
-                InlineKeyboardButton(
-                    "❌ رفض", callback_data=f"reject:{order_id}"
-                ),
+                InlineKeyboardButton("✅ موافقة", callback_data=f"approve:{order_id}"),
+                InlineKeyboardButton("❌ رفض", callback_data=f"reject:{order_id}"),
             ]])
             await context.bot.send_message(
                 ADMIN_ID,
@@ -156,18 +175,13 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             message = "ليس لديك طلبات حتى الآن."
         else:
             message = "آخر طلباتك:\n" + "\n".join(
-                f"#{r['id']} — {r['product']} — "
-                f"${r['price']:.2f} — {r['status']}"
+                f"#{r['id']} — {r['product']} — ${r['price']:.2f} — {r['status']}"
                 for r in rows
             )
         await query.edit_message_text(message, reply_markup=home_keyboard())
 
     elif data == "support":
-        contact = (
-            f"@{SUPPORT_USERNAME}"
-            if SUPPORT_USERNAME
-            else "يرجى مراسلة إدارة المتجر."
-        )
+        contact = f"@{SUPPORT_USERNAME}" if SUPPORT_USERNAME else "يرجى مراسلة إدارة المتجر."
         await query.edit_message_text(
             f"الدعم الفني: {contact}", reply_markup=home_keyboard()
         )
@@ -191,8 +205,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ).fetchone()
             if row:
                 con.execute(
-                    "UPDATE orders SET status=? WHERE id=?",
-                    (status, order_id),
+                    "UPDATE orders SET status=? WHERE id=?", (status, order_id)
                 )
 
         if not row:
@@ -207,9 +220,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await context.bot.send_message(
             row["user_id"], f"تحديث الطلب #{order_id}: {customer_message}"
         )
-        await query.edit_message_text(
-            f"تم تحديث الطلب #{order_id}: {status}"
-        )
+        await query.edit_message_text(f"تم تحديث الطلب #{order_id}: {status}")
 
 
 async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -237,17 +248,20 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def main():
     if not BOT_TOKEN:
-        raise RuntimeError(
-            "BOT_TOKEN is missing. Add it as a private environment secret."
-        )
+        raise RuntimeError("BOT_TOKEN غير موجود. أضفه في Environment Variables على Render.")
+    if not ADMIN_ID:
+        raise RuntimeError("ADMIN_ID غير موجود. أضف رقم حساب المدير في Environment Variables.")
 
     init_db()
+    start_health_server()
+
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("admin", admin_command))
     app.add_handler(CallbackQueryHandler(callback_handler))
-    log.info("Elite Numbers shop bot is starting")
-    app.run_polling()
+
+    log.info("أرقام النخبة: بدء تشغيل البوت")
+    app.run_polling(drop_pending_updates=True)
 
 
 if __name__ == "__main__":
