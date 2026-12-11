@@ -50,7 +50,11 @@ def isadmin(uid):
  with conn() as c:return c.execute('SELECT 1 FROM admins WHERE uid=?',(uid,)).fetchone() is not None
 def ensure(u):
  with conn() as c:c.execute('INSERT OR IGNORE INTO users(uid,username,joined) VALUES(?,?,?)',(u.id,u.username or '',now()))
-def ik(rows): return K([[B(t,callback_data=d)] for t,d in rows])
+def ik(rows):
+    return K([
+        [B(t, callback_data=d) for t, d in rows[i:i+2]]
+        for i in range(0, len(rows), 2)
+    ])
 def admin_kb():
  return ik([('🛍 الخدمات','a_services'),('💰 أرصدة الزبائن','a_balance'),('💳 طرق الشحن والطلبات','a_topups'),('📊 الإحصائيات والأرباح','a_stats'),('📣 إذاعة','a_broadcast'),('🤝 المزوّدون والتجار','a_suppliers'),('👮 الأدمن والصلاحيات','a_admins'),('🎨 الأزرار والإيموجي','a_emoji'),('🧾 إثباتات الشراء','a_proofs'),('🚫 الحظر','a_bans'),('👋 الترحيب والإشعارات','a_welcome'),('🎟 أكواد الشحن','a_codes'),('⚙️ التسعير والإعدادات','a_settings'),('🛡 مكافحة الاحتيال','a_fraud'),('🔧 وضع الصيانة','a_maintenance'),('🏠 الرئيسية','home')])
 def user_kb(uid):
